@@ -84,11 +84,10 @@ The legacy names below remain supported, forwarding to those owners:
   [UI quality checks](https://azure.github.io/AI-Landing-Zones/agent-landing-zone/application-testing/#ui).
 - `.github/copilot-instructions.md`: branching, versioning, changelog, release,
   and documentation rules.
-- `.github/agents/`: active GitHub Copilot engineering roles.
 - `.github/skills/`: reusable engineering procedures.
 - `.github/instructions/`: path-scoped implementation rules.
 
-The engineering agents and skills in `.github/` help develop and operate this
+The engineering skills and instructions in `.github/` help develop and operate this
 repository. They do not define product chat behavior or agents executed by
 Agent Landing Zone. This UI is a client of agent strategies implemented by the upstream
 orchestrator.
