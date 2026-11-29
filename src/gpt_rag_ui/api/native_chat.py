@@ -24,7 +24,9 @@ from gpt_rag_ui.clients.native_attachments import InlineAttachment, MAX_ATTACHME
 from gpt_rag_ui.clients.native_metadata import CosmosMetadata, MemoryMetadata, MetadataConflict
 from gpt_rag_ui.config.dependencies import get_config
 from gpt_rag_ui.config.native import load_native_settings
-from gpt_rag_ui.services.citations import replace_source_reference_links, format_hosted_citation_sources
+from gpt_rag_ui.services.citations import (
+    CITATION_MARKER, format_native_citation_sources, replace_source_reference_links, rewrite_native_citations,
+)
 from gpt_rag_ui.services.native_presentation import presentations, text_projection
 from gpt_rag_ui.services.native import (
     NativeService, NativePrincipal, NativeNotFound, NativeUnavailable,
@@ -88,32 +90,10 @@ async def display_output(id: str, value: Any) -> str:
         "copilot_session_id": auth.get("copilot_session_id", ""),
     }
     references: set[str] = set()
-    content = replace_source_reference_links(text_output(value), references, **binding)
-
-    def collect_annotations(item: Any, admitted: bool = False) -> list[dict[str, Any]]:
-        if isinstance(item, list):
-            return [citation for child in item for citation in collect_annotations(child, admitted)]
-        if not isinstance(item, dict):
-            return []
-        if item.get("type") in ("progress", "response.in_progress", "workflow_progress"):
-            return []
-        if "role" in item:
-            if item["role"] != "assistant":
-                return []
-            admitted = item.get("type") in (None, "message")
-        found = [
-            citation for citation in item.get("annotations", []) or []
-            if admitted and isinstance(citation, dict) and citation.get("type") == "url_citation"
-        ]
-        for key in ("output", "messages", "content", "contents", "items", "response", "data", "conversationHistory"):
-            if key in item:
-                found.extend(collect_annotations(item[key], admitted))
-        return found
-
-    def annotations(item: Any) -> list[dict[str, Any]]:
-        return collect_annotations(item)
-
-    return content + format_hosted_citation_sources(annotations(value), references, **binding)
+    # Markers become [N] before projection; markers without a valid annotation are stripped.
+    rewritten, sources = rewrite_native_citations(value, **binding)
+    content = replace_source_reference_links(text_output(rewritten), references, **binding)
+    return CITATION_MARKER.sub("", content) + format_native_citation_sources(sources)
 
 
 def visual_elements(value: Any) -> list[cl.CustomElement]:
