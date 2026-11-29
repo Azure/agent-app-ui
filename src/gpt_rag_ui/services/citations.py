@@ -1,10 +1,12 @@
 """Citation rendering shared by live chat and restored history."""
 
+import copy
 import logging
 import os
+import re
 import urllib.parse
 from datetime import datetime, timedelta
-from typing import Optional, Set
+from typing import Any, Optional, Set
 
 from gpt_rag_ui.clients.blob import BlobClient
 from gpt_rag_ui.config.dependencies import get_config
@@ -427,3 +429,208 @@ def format_hosted_citation_sources(
     if not citation_lines:
         return ""
     return "\n\n### Sources\n" + "\n".join(citation_lines)
+
+
+# Inline source markers emitted by Foundry tools such as azure_ai_search, e.g. 【10:2†source】.
+CITATION_MARKER = re.compile(r"【\d+(?::\d+)?†[^】]{1,64}】")
+MAX_NATIVE_CITATION_ANNOTATIONS = 200
+MAX_NATIVE_CITATION_SOURCES = 50
+MAX_NATIVE_CITATION_TITLE = 300
+_MAX_ANNOTATION_REGIONS = 16
+_NATIVE_PROGRESS_TYPES = ("progress", "response.in_progress", "workflow_progress")
+_NATIVE_CHILD_KEYS = ("output", "messages", "content", "contents", "items", "response", "data", "conversationHistory")
+_NATIVE_CITATION_TYPES = ("citation", "url_citation")
+_UNSAFE_BLOB_PATH = re.compile(r"[%\\?#\x00-\x1f\x7f-\x9f]")
+_SEARCH_HOST_SUFFIXES = (".search.windows.net", ".search.azure.us", ".search.azure.cn")
+_STORAGE_HOST = re.compile(r"\.(?:blob|dfs|file|queue|table|web)\.core\.", re.IGNORECASE)
+# Every ASCII punctuation character may be backslash-escaped in CommonMark; escaping
+# all of them also defeats GFM autolink literals (www., https://, e-mail).
+_MARKDOWN_PUNCTUATION = re.compile(r"([!-/:-@\[-`{-~])")
+
+
+def _safe_relative_blob_path(value: Any) -> Optional[str]:
+    """Admit an untrusted blob path only as plain, relative segments."""
+    if not isinstance(value, str) or not value or len(value) > 1024:
+        return None
+    if _UNSAFE_BLOB_PATH.search(value) or value.startswith("/") or "://" in value:
+        return None
+    if any(segment in {"", ".", ".."} for segment in value.split("/")):
+        return None
+    return value
+
+
+def _native_citation_target(annotation: dict) -> Optional[str]:
+    """Return an unresolved download target, never the Search service root."""
+    properties = annotation.get("additional_properties")
+    if isinstance(properties, dict) and properties.get("filepath") is not None:
+        path = _safe_relative_blob_path(properties["filepath"])
+        return f"{DOCUMENTS_CONTAINER}/{path}" if path and DOCUMENTS_CONTAINER else None
+    url = annotation.get("url")
+    if not isinstance(url, str) or not url.strip():
+        return None
+    url = url.strip()
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        host = (parsed.hostname or "").lower()
+    except ValueError:
+        return None
+    if parsed.query or parsed.username or parsed.password:
+        return None
+    if not parsed.scheme and not parsed.netloc:
+        path = _safe_relative_blob_path(url)
+        return path if path and "/" in path else None
+    if parsed.scheme != "https" or not host or host.endswith(_SEARCH_HOST_SUFFIXES):
+        return None
+    if _STORAGE_HOST.search(host) and host not in {
+        f"{STORAGE_ACCOUNT_NAME}.blob.core.windows.net".lower(),
+        f"{STORAGE_ACCOUNT_NAME}.dfs.core.windows.net".lower(),
+    }:
+        return None
+    return url
+
+
+def _annotation_spans(annotation: dict) -> list[tuple[int, int]]:
+    spans: list[tuple[Any, Any]] = []
+    regions = annotation.get("annotated_regions")
+    if isinstance(regions, list):
+        spans = [
+            (region.get("start_index"), region.get("end_index"))
+            for region in regions[:_MAX_ANNOTATION_REGIONS]
+            if isinstance(region, dict) and region.get("type") == "text_span"
+        ]
+    if not spans:
+        spans = [(annotation.get("start_index"), annotation.get("end_index"))]
+    return [(start, end) for start, end in spans if type(start) is int and type(end) is int]
+
+
+def _citation_title(annotation: dict) -> str:
+    title = annotation.get("title")
+    title = " ".join(title.split()) if isinstance(title, str) else ""
+    return title[:MAX_NATIVE_CITATION_TITLE] or "Source"
+
+
+def rewrite_native_citations(
+    value: Any,
+    *,
+    conversation_id: str = "",
+    principal_id: str = "",
+    copilot_session_id: str = "",
+) -> tuple[Any, list[dict[str, Optional[str]]]]:
+    """Replace annotated source markers in admitted assistant text with ``[N]``.
+
+    Returns a rewritten copy of ``value`` and the numbered sources. Admitted
+    annotations whose span does not point at a marker are still listed as
+    sources (after the numbered ones) but never alter the text.
+    """
+    if not isinstance(value, (dict, list)):
+        return value, []
+    binding = {
+        "conversation_id": conversation_id,
+        "principal_id": principal_id,
+        "copilot_session_id": copilot_session_id,
+    }
+    rewritten = copy.deepcopy(value)
+    sources: list[dict[str, Optional[str]]] = []
+    numbers: dict[tuple[str, str], int] = {}
+    resolved: dict[str, Optional[str]] = {}
+    unmatched: list[dict] = []
+    budget = [MAX_NATIVE_CITATION_ANNOTATIONS]
+
+    def number(annotation: dict) -> Optional[int]:
+        title = _citation_title(annotation)
+        target = _native_citation_target(annotation)
+        href = None
+        if target is not None:
+            if target not in resolved:
+                resolved[target] = resolve_reference_href(target, **binding)
+            href = resolved[target]
+        key = ("target", target) if href and target else ("title", title)
+        if key not in numbers:
+            if len(sources) >= MAX_NATIVE_CITATION_SOURCES:
+                return None
+            sources.append({"title": title, "href": href})
+            numbers[key] = len(sources)
+        return numbers[key]
+
+    def rewrite_text(content: dict) -> None:
+        text = content["text"]
+        core = content.get("pythonCoreFields")
+        carriers = (content, core.get("fields") if isinstance(core, dict) else None)
+        annotations = [
+            annotation
+            for carrier in carriers if isinstance(carrier, dict)
+            and isinstance(carrier.get("annotations"), list)
+            for annotation in carrier["annotations"]
+        ]
+        spans: dict[tuple[int, int], dict] = {}
+        for annotation in annotations:
+            if budget[0] <= 0:
+                break
+            if not isinstance(annotation, dict) or annotation.get("type") not in _NATIVE_CITATION_TYPES:
+                continue
+            budget[0] -= 1
+            matched = False
+            for start, end in _annotation_spans(annotation):
+                if 0 <= start < end <= len(text) and CITATION_MARKER.fullmatch(text, start, end):
+                    spans.setdefault((start, end), annotation)
+                    matched = True
+            if not matched:
+                unmatched.append(annotation)
+        ordered = sorted(spans)
+        rejected: set[tuple[int, int]] = set()
+        for index, span in enumerate(ordered):
+            for other in ordered[index + 1:]:
+                if other[0] >= span[1]:
+                    break
+                rejected.update((span, other))
+        unmatched.extend(spans[span] for span in ordered if span in rejected)
+        replacements = [(span, number(spans[span])) for span in ordered if span not in rejected]
+        for (start, end), source_number in reversed(replacements):
+            if source_number is not None:
+                text = f"{text[:start]}[{source_number}]{text[end:]}"
+        content["text"] = text
+
+    def walk(item: Any, admitted: bool) -> None:
+        if isinstance(item, list):
+            for child in item:
+                walk(child, admitted)
+            return
+        if not isinstance(item, dict) or item.get("type") in _NATIVE_PROGRESS_TYPES:
+            return
+        if "role" in item:
+            if item["role"] != "assistant":
+                return
+            admitted = item.get("type") in (None, "message")
+        if (
+            admitted
+            and item.get("type", item.get("$type")) in ("text", "output_text")
+            and isinstance(item.get("text"), str)
+        ):
+            rewrite_text(item)
+        for key in _NATIVE_CHILD_KEYS:
+            if key in item:
+                walk(item[key], admitted)
+
+    walk(rewritten, False)
+    for annotation in unmatched:
+        number(annotation)
+    return rewritten, sources
+
+
+def _markdown_href(href: str) -> str:
+    return urllib.parse.quote(href, safe="/:?#&=+;,@!$'*~%")
+
+
+def format_native_citation_sources(sources: list[dict[str, Optional[str]]]) -> str:
+    """Render numbered sources; titles are inert text, links only resolved targets."""
+    if not sources:
+        return ""
+    lines = []
+    for source_number, source in enumerate(sources, start=1):
+        title = _MARKDOWN_PUNCTUATION.sub(r"\\\1", str(source.get("title") or "Source"))
+        href = source.get("href")
+        lines.append(
+            f"{source_number}. [{title}]({_markdown_href(href)})" if href
+            else f"{source_number}. {title}"
+        )
+    return "\n\n### Sources\n" + "\n".join(lines)
