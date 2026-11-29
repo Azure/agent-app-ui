@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **Native chat text is shown in English.** The native Chainlit handlers hardcoded
+  Portuguese user-facing text (chat profiles, attachment notice, history, review
+  actions, errors and the reopen hint), bypassing the Chainlit translations, so every
+  user saw Portuguese regardless of browser language. They now use English, the product
+  base language. The reopen command is `/reopen <id>`; `/reabrir <id>` is still accepted
+  so hints already shown to users keep working. Sessions saved before this change keep
+  their stored title.
+
 ## [v3.7.6] - 2026-11-27
 
 ### Fixed
