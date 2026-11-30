@@ -11,6 +11,9 @@ tests and their results, and documentation updates when needed. See
 Pull requests run the quality gate automatically, and it must pass before
 merge. Automated checks support manual review; they do not replace it.
 
+This repository follows the [Agent Landing Zone Engineering workflow](https://azure.github.io/AI-Landing-Zones/agent-landing-zone/engineering-workflow/),
+shared by the five `Azure/agent-*` repositories.
+
 ## Code of conduct and CLA
 
 This project follows the [Microsoft Open Source Code of Conduct](CODE_OF_CONDUCT.md).
