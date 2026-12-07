@@ -930,6 +930,60 @@ class EvidenceIntegrationTests(unittest.TestCase):
             self.assertNotIn("approval", bootstrap[0]["reason"].lower())
             self.assertNotIn("administrator", bootstrap[0]["reason"].lower())
 
+    def test_proposed_versions_run_complete_matrix_without_replacing_protected_versions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            self.protected_fixture(root)
+            manifest = root / ".quality" / "policy.json"
+            requirements = root / "requirements-quality.txt"
+            policy = quality.read_record(manifest)
+            actual = policy["toolchain"]["import-linter"]
+            original_requirements = requirements.read_text()
+            policy["toolchain"]["import-linter"] = "0.1"
+            requirements.write_text(original_requirements.replace(f"import-linter=={actual}", "import-linter==0.1"))
+            package = root / "src" / "gpt_rag_ui"
+            package.mkdir(parents=True)
+            for name in ("__init__", "lower", "upper"):
+                path = package / f"{name}.py"
+                path.write_text("", encoding="utf-8")
+                module = "gpt_rag_ui" + ("" if name == "__init__" else f".{name}")
+                policy["modules"].append({**policy["modules"][0], "id": module, "import_name": module,
+                                          "path": path.relative_to(root).as_posix(), "public_exports": []})
+            scope_path = root / ".quality" / "typing-scope.json"
+            scope = quality.read_record(scope_path)
+            scope["module_ids"] = [module["id"] for module in policy["modules"]]
+            scope_path.write_text(json.dumps(scope), encoding="utf-8")
+            manifest.write_text(json.dumps(policy), encoding="utf-8")
+            with (root / "pyproject.toml").open("a", encoding="utf-8") as file:
+                file.write('\n[tool.importlinter]\nroot_package="gpt_rag_ui"\n'
+                           '[[tool.importlinter.contracts]]\nname="layers"\ntype="layers"\n'
+                           'layers=["gpt_rag_ui.upper","gpt_rag_ui.lower"]\n')
+
+            def commit():
+                quality.execute(["git", "add", "."], cwd=root)
+                quality.execute(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                                 "commit", "--quiet", "-m", "exact pins"], cwd=root)
+                return quality.git(root, "rev-parse", "HEAD")
+
+            base = commit()
+            policy["toolchain"]["import-linter"] = actual
+            manifest.write_text(json.dumps(policy), encoding="utf-8")
+            requirements.write_text(original_requirements, encoding="utf-8")
+            head = commit()
+            evidence = root / "receipt.json"
+            with patch.dict(os.environ, {"QUALITY_RUN_ID": "qualification:1", "GITHUB_RUN_ID": ""}):
+                result = subprocess.run([sys.executable, str(SCRIPT.with_name("run-unittest.py")),
+                                         "--base-ref", base, "--report", str(evidence)],
+                                        cwd=root, capture_output=True, text=True, timeout=60)
+                self.assertEqual(0, result.returncode, result.stderr)
+                with self.assertRaisesRegex(quality.PolicyError, "Wrong import-linter version"):
+                    quality.run_checks(root, base, quality.CHECKS, test_evidence=evidence)
+                report = quality.run_checks(root, base, quality.CHECKS, test_evidence=evidence, qualify_tools=True)
+                self.assertEqual("passed", report["status"], report["checks"])
+                self.assertEqual(set(quality.CHECKS), set(report["checks"]))
+                self.assertEqual((head, base, actual), (report["head_sha"], report["policy_sha"],
+                                                       report["toolchain"]["import-linter"]))
+
     def test_auto_typed_new_module_scope_must_survive_the_next_pr(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
