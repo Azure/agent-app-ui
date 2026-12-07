@@ -2,10 +2,35 @@
 
 ## [Unreleased]
 
+- **Quality tool updates.** Qualify synchronized version upgrades of existing
+  tools against protected regression cases and the candidate suite without
+  changing the pins used to enforce the pull request's quality gate.
+- **Azure Identity dependency resolution.** Pin MSAL to 1.39.0 so Azure
+  Identity 1.27.0 can be installed in the UI and its container.
 - **Shared engineering workflow.** Link contributors to the central process
   and apply `spec-driven` when issue triage recommends the higher-risk path.
 - **Architecture checks.** Pin import-linter 2.17 in both the development
   requirements and the quality toolchain manifest.
+
+### Fixed
+
+- **Native chat reaches the Container Apps orchestrator.** The Durable client now
+  addresses generation-1 entity and orchestrator names (`dafx-<agent>`), which the
+  orchestrator's `isolated_v2` worker registers. Before this fix, the UI used
+  `entity_version=2`, so every turn was sent to `dafx-v2-agent-lz-conversation`, the
+  worker raised `EntityNotRegisteredError`, and the chat polled until its deadline
+  without an answer. Agent turns, session history reads and workflow starts are fixed.
+- **Native Search citations render as numbered sources.** Answers grounded by the
+  Foundry `azure_ai_search` tool showed raw markers such as `【10:2†source】` and no
+  sources, because the UI only collected raw `url_citation` annotations while Agent
+  Framework delivers `citation` annotations with `annotated_regions`, and the citation
+  `url` is always the Azure AI Search service root. Each annotated marker now becomes
+  `[N]`, markers without a valid annotation are removed, and a numbered, deduplicated
+  **Sources** list is appended. A source is linked only through the authenticated
+  download route, using the cited document path (`additional_properties.filepath`)
+  under the configured documents container or a same-account blob reference; Search
+  endpoints, foreign storage accounts, query URLs and non-https targets are never
+  linked, and titles are rendered as inert text.
 
 ## [v3.7.6] - 2026-11-27
 

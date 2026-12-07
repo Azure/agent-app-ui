@@ -37,8 +37,9 @@ BUILTIN_EXCEPTIONS = {name for name, value in vars(builtins).items()
                       if isinstance(value, type) and issubclass(value, BaseException)}
 PROTECTED_FILES = (".github/scripts/check-quality.py", ".github/scripts/run-unittest.py",
                    ".github/scripts/aggregate-quality.py", ".github/workflows/quality-gate.yml",
-                   ".github/CODEOWNERS", "requirements-quality.txt", ".quality/migration.json",
+                   ".github/workflows/candidate-quality-tools.yml", ".github/CODEOWNERS", ".quality/migration.json",
                    "tests/container_smoke.py")
+QUALITY_REQUIREMENTS = "requirements-quality.txt"
 
 
 class PolicyError(RuntimeError):
@@ -386,6 +387,59 @@ def isolated_architecture_evidence(root, config_path):
 def base_text(root, revision, path):
     result = execute(["git", "show", f"{revision}:{path}"], cwd=root, allowed=(0, 128))
     return result.stdout if result.returncode == 0 else None
+
+
+def quality_pins(root, base, old, new):
+    """Return installable pins derived from protected names, never candidate pip syntax."""
+    manifest = ".quality/policy.json"
+    for path in (manifest, QUALITY_REQUIREMENTS):
+        entry = git(root, "ls-tree", "HEAD", "--", path)
+        if not entry.startswith("100644 blob ") or (root / path).is_symlink():
+            invalid(f"Expected a regular tracked file: {path}")
+    if set(old) != set(new):
+        invalid("Quality tool names cannot change")
+    seen = set()
+    expected = []
+    template = base_text(root, base, QUALITY_REQUIREMENTS)
+    if template is None:
+        invalid("Missing protected quality requirements")
+    for line in template.splitlines(keepends=True):
+        body = line.removesuffix("\n")
+        if not body or body.startswith("#"):
+            expected.append(line)
+            continue
+        name, _, version = body.partition("==")
+        if name in seen or name not in old or version != old[name]:
+            invalid("Protected quality requirements do not match toolchain")
+        seen.add(name)
+        if new[name] != version:
+            component = r"(?:0|[1-9][0-9]*)"
+            pattern = (rf"{component}\.{component}\.{component}\.[0-9]{{8}}" if name == "types-jsonschema"
+                       else rf"{component}\.{component}(?:\.{component})?")
+            if not re.fullmatch(pattern, new[name]):
+                invalid(f"Expected a canonical numeric release for {name}")
+            before, after = (tuple(map(int, v.split("."))) for v in (version, new[name]))
+            if (after + (0,) * (4 - len(after))) <= (before + (0,) * (4 - len(before))):
+                invalid(f"Quality tool upgrade must increase {name}")
+        expected.append(f"{name}=={new[name]}" + line[len(body):])
+    proposed = "".join(expected)
+    if (seen != set(old) or base_text(root, "HEAD", QUALITY_REQUIREMENTS) != proposed
+            or (root / QUALITY_REQUIREMENTS).read_text(encoding="utf-8") != proposed):
+        invalid("Quality requirements must match the protected template and proposed tool versions")
+    if parse_json(base_text(root, "HEAD", manifest))["toolchain"] != new:
+        invalid("Quality tool versions must match the committed policy")
+    return "".join(f"{name}=={new[name]}\n" for name in sorted(old))
+
+
+def prepare_quality_pins(root, base):
+    protected = base_text(root, base, ".quality/policy.json")
+    if not protected:
+        invalid("Cannot qualify quality tools without a protected policy")
+    old = parse_json(protected)
+    new = read_record(root / ".quality" / "policy.json")
+    for policy in (old, new):
+        validate_record("policy", policy)
+    return quality_pins(root, base, old["toolchain"], new["toolchain"])
 
 
 def discover(root):
@@ -1112,7 +1166,7 @@ def source_digest(root):
     files = set(paths.values()) | set(PROTECTED_FILES)
     files.update(path.relative_to(root).as_posix() for directory in ("tests", ".quality") for path in
                  (root / directory).rglob("*") if path.is_file() and path.suffix in {".py", ".json"})
-    files.update(("pyproject.toml", "requirements.txt"))
+    files.update(("pyproject.toml", "requirements.txt", QUALITY_REQUIREMENTS))
     content = []
     for name in sorted(files):
         path = root / name
@@ -1282,7 +1336,7 @@ def effective_scope(base_modules, modules, protected_scope, candidate_scope, sou
     return identities, scope
 
 
-def run_checks(root, base, requested, *, test_evidence=None):
+def run_checks(root, base, requested, *, test_evidence=None, qualify_tools=False):
     root = root.resolve()
     base_sha = git(root, "rev-parse", "--verify", f"{base}^{{commit}}")
     head_sha = git(root, "rev-parse", "HEAD")
@@ -1299,8 +1353,14 @@ def run_checks(root, base, requested, *, test_evidence=None):
             base_records[name] = parse_json(value)
         validate_records(base_records)
     minimum = base_records.get("policy", records["policy"])
+    expected_tools = minimum["toolchain"]
+    if qualify_tools:
+        if not base_policy_text or not test_evidence or set(requested) != set(CHECKS):
+            invalid("Tool qualification requires a protected base, complete matrix and unittest evidence")
+        quality_pins(root, base_sha, expected_tools, records["policy"]["toolchain"])
+        expected_tools = records["policy"]["toolchain"]
     versions = {}
-    for name, version in minimum["toolchain"].items():
+    for name, version in expected_tools.items():
         try:
             versions[name] = importlib.metadata.version(name)
         except importlib.metadata.PackageNotFoundError as exc:
@@ -1322,6 +1382,8 @@ def run_checks(root, base, requested, *, test_evidence=None):
     if test_evidence is not None:
         evidence = read_record(test_evidence)
         verified = verified_test_evidence(root, evidence, head_sha, base_sha, source_hash, run_id)
+        if qualify_tools and evidence.get("discovery_pattern") != "test_*.py":
+            invalid("Tool qualification requires complete unittest discovery")
     findings = {name: [] for name in requested}
     reports = {}
     started = time.monotonic()
@@ -1336,7 +1398,11 @@ def run_checks(root, base, requested, *, test_evidence=None):
             before_sources = {m["path"]: base_text(root, base_sha, m["path"]) for m in minimum["modules"]}
             output.extend(validate_moves(minimum["modules"], modules, records["typing-scope"]["move_map"],
                                          before_sources, {paths[name]: source for name, source in sources.items()}))
-            for field in ("runtime_roots", "toolchain", "forbidden", "private_allowances", "required_checks", "dynamic_imports", "review"):
+            try:
+                quality_pins(root, base_sha, minimum["toolchain"], records["policy"]["toolchain"])
+            except PolicyError as exc:
+                output.append(finding("policy-change", QUALITY_REQUIREMENTS, 0, str(exc)))
+            for field in ("runtime_roots", "forbidden", "private_allowances", "required_checks", "dynamic_imports", "review"):
                 if minimum[field] != records["policy"][field]:
                     output.append(finding("policy-change", "", 0, f"Protected policy differs: {field}"))
             protected_modules = {m["id"]: m for m in minimum["modules"]}
@@ -1401,7 +1467,7 @@ def run_checks(root, base, requested, *, test_evidence=None):
         handlers = [handler for _, handler in handler_sites]
         # Registry data is eligible for technical validation, not approval authority.
         # Bootstrap still needs an adopted protected evaluator; candidate records
-        # cannot change the rules, toolchain, evidence runner or aggregate.
+        # cannot change the rules, enforcing toolchain, evidence runner or aggregate.
         entries = records["exceptions"]["entries"] if base_policy_text else []
         exception_findings, used = validate_exception_records(
             handlers, entries, root, verified_tests=verified,
@@ -1494,12 +1560,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", choices=("all", *CHECKS), default="all")
     parser.add_argument("--base-ref", required=True)
-    parser.add_argument("--report", type=Path, required=True)
+    output = parser.add_mutually_exclusive_group(required=True)
+    output.add_argument("--report", type=Path)
+    output.add_argument("--prepare-quality-pins", type=Path, help="Write verified package pins for isolated qualification")
+    parser.add_argument("--qualify-tools", action="store_true", help="Additional full matrix using verified proposed versions")
     parser.add_argument("--test-evidence", type=Path, help="Bound report from the separate unittest job")
     args = parser.parse_args()
+    if args.prepare_quality_pins:
+        pins = prepare_quality_pins(Path.cwd(), args.base_ref)
+        args.prepare_quality_pins.write_text(pins, encoding="utf-8")
+        return 0
     requested = CHECKS if args.check == "all" else (args.check,)
     try:
-        report = run_checks(Path.cwd(), args.base_ref, requested, test_evidence=args.test_evidence)
+        report = run_checks(Path.cwd(), args.base_ref, requested, test_evidence=args.test_evidence,
+                            qualify_tools=args.qualify_tools)
     except (PolicyError, ValueError, KeyError, TypeError, SyntaxError, OSError) as exc:
         LOGGER.error("Quality execution incomplete: %s", exc)
         report = seal_report({"schema_version": 1, "status": "error", "error": str(exc)})

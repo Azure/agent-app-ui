@@ -26,6 +26,7 @@ from gpt_rag_ui.config.native import NativeSettings
 from gpt_rag_ui.clients.native_attachments import InlineAttachment
 
 _agent_deadline: ContextVar[float | None] = ContextVar("native_agent_deadline", default=None)
+ENTITY_VERSION = 1
 
 
 class _CallDetails(namedtuple("CallDetails", "method timeout metadata credentials wait_for_ready compression"), grpc.ClientCallDetails):
@@ -90,9 +91,15 @@ class NativeDurableClient:
                 interceptors=[BoundedRpc()],
             )
         self.client = client
-        # Coordinated new native worker uses isolated_v2, never legacy entity migration.
-        self.workflows = DurableWorkflowClient(client, workflow_name=settings.workflow_name or None, entity_version=2)
-        self.agents = DurableAIAgentClient(client, max_poll_retries=120, poll_interval_seconds=1, entity_version=2)
+        # The native worker uses deployment_mode="isolated_v2": schema-2 state under the
+        # generation-1 entity/orchestrator names. Generation-2 ("dafx-v2-") names exist only
+        # for two_phase workers, so addressing them here leaves every message unprocessed.
+        self.workflows = DurableWorkflowClient(
+            client, workflow_name=settings.workflow_name or None, entity_version=ENTITY_VERSION,
+        )
+        self.agents = DurableAIAgentClient(
+            client, max_poll_retries=120, poll_interval_seconds=1, entity_version=ENTITY_VERSION,
+        )
 
     async def start(self, input: Any, instance_id: str) -> str:
         return await asyncio.to_thread(
@@ -115,7 +122,9 @@ class NativeDurableClient:
         attachments: list[InlineAttachment] | None = None,
     ) -> dict[str, Any]:
         session = DurableAgentSession(
-            durable_session_id=AgentSessionId(name=self.settings.agent_name, key=session_key, entity_version=2),
+            durable_session_id=AgentSessionId(
+                name=self.settings.agent_name, key=session_key, entity_version=ENTITY_VERSION,
+            ),
         )
         agent = self.agents.get_agent(self.settings.agent_name)
         kwargs: dict[str, Any] = {"session": session, "options": options}
@@ -135,7 +144,7 @@ class NativeDurableClient:
         return response.to_dict()
 
     async def history(self, session_key: str) -> list[dict[str, Any]]:
-        address = AgentSessionId(name=self.settings.agent_name, key=session_key, entity_version=2)
+        address = AgentSessionId(name=self.settings.agent_name, key=session_key, entity_version=ENTITY_VERSION)
         metadata = await asyncio.to_thread(
             self.client.get_entity, EntityInstanceId(address.entity_name, address.key),
         )

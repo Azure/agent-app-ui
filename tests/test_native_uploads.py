@@ -206,7 +206,7 @@ class NativePrivateOwnerTests(unittest.IsolatedAsyncioTestCase):
                 attachment("note.pdf", "application/pdf", b"%PDF-test"),
             ])
         args = agent.run.call_args.kwargs
-        self.assertEqual(args["session"].durable_session_id.entity_version, 2)
+        self.assertEqual(args["session"].durable_session_id.entity_version, 1)
         native = Message.from_dict(args["context_messages"][0])
         self.assertEqual(native.contents[1].media_type, "application/pdf")
         self.assertTrue(native.contents[1].uri.startswith("data:application/pdf;base64,"))

@@ -67,7 +67,6 @@ class NativePresentationTests(unittest.IsolatedAsyncioTestCase):
             patch.object(native_chat.cl, "Message", side_effect=message),
             patch.object(native_chat.cl, "CustomElement", side_effect=SimpleNamespace),
             patch.object(native_chat, "replace_source_reference_links", side_effect=lambda text, *args, **kwargs: text),
-            patch.object(native_chat, "format_hosted_citation_sources", return_value=""),
         ):
             manager.start()
             self.addCleanup(manager.stop)
@@ -160,12 +159,16 @@ class NativePresentationTests(unittest.IsolatedAsyncioTestCase):
             {"role": "user", "contents": [{"type": "text", "text": "Inert user", "annotations": [bad]}]},
             {"role": "tool", "messages": [{"role": "assistant", "contents": [{"type": "text", "annotations": [bad]}]}]},
         ]}]}
-        with patch.object(native_chat, "format_hosted_citation_sources", return_value="\nReviewed source") as formatter:
+        from gpt_rag_ui.services import citations
+        resolver = Mock(side_effect=lambda href, **binding: href)
+        with patch.object(citations, "resolve_reference_href", resolver):
             rendered = await native_chat.display_output(id, value)
-            self.assertIn("Authorized narration", rendered)
-            self.assertIn("Reviewed source", rendered)
-            self.assertEqual(formatter.call_args.args[0], [good])
-            self.assertEqual(formatter.call_args.kwargs["principal_id"], self.owner.owner)
+        self.assertIn("Authorized narration", rendered)
+        self.assertIn("### Sources\n1. [Reviewed](https://source.example.invalid/authorized)", rendered)
+        self.assertNotIn("Spoof", rendered)
+        self.assertNotIn("untrusted", rendered)
+        self.assertEqual([call.args[0] for call in resolver.call_args_list], [good["url"]])
+        self.assertEqual(resolver.call_args.kwargs["principal_id"], self.owner.owner)
 
     async def test_local_history_revocation_and_new_action_fail_before_native_access(self):
         from dataclasses import replace
@@ -354,7 +357,7 @@ class NativePresentationTests(unittest.IsolatedAsyncioTestCase):
             "review_comment": "", "configuration_revision": "revision-1",
         }
         state = SimpleNamespace(
-            name="dafx-v2-agent-lz-research-review", runtime_status=OrchestrationStatus.COMPLETED,
+            name="dafx-agent-lz-research-review", runtime_status=OrchestrationStatus.COMPLETED,
             serialized_output=json.dumps([result]), serialized_custom_status="{}",
         )
         hub.get_orchestration_state.return_value = state

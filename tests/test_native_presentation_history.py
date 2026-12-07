@@ -200,7 +200,7 @@ class NativeHistoryTests(unittest.IsolatedAsyncioTestCase):
                     get_state=lambda: json.loads(sealed_state))
             else:
                 state = SimpleNamespace(
-                    name="dafx-v2-agent-lz-research-review",
+                    name="dafx-agent-lz-research-review",
                     runtime_status=(OrchestrationStatus.RUNNING if scenario == "interrupted"
                                     else OrchestrationStatus.COMPLETED),
                     serialized_output=None if scenario == "interrupted" else json.dumps([completed]),
@@ -281,7 +281,7 @@ class NativeHistoryTests(unittest.IsolatedAsyncioTestCase):
                          "configuration_revision": "saved-revision", "presentation": self.fixture}
                 result = dict(draft, status="approved", review_comment="Reviewed")
                 state = SimpleNamespace(
-                    name="dafx-v2-agent-lz-research-review",
+                    name="dafx-agent-lz-research-review",
                     runtime_status=OrchestrationStatus.COMPLETED if completed else OrchestrationStatus.RUNNING,
                     serialized_output=json.dumps([result]) if completed else None,
                     serialized_custom_status=json.dumps({"pending_requests": {} if completed else {
