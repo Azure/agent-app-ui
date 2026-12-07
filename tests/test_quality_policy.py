@@ -687,6 +687,8 @@ class EvidenceIntegrationTests(unittest.TestCase):
                    "exceptions": {"schema_version": 1, "entries": []}}
         for name, record in records.items():
             (root / ".quality" / f"{name}.json").write_text(json.dumps(record), encoding="utf-8")
+        (root / "requirements-quality.txt").write_text(
+            "".join(f"{name}=={version}\n" for name, version in policy["toolchain"].items()), encoding="utf-8")
         (root / "pyproject.toml").write_text(
             '[tool.mypy]\npython_version="3.12"\ncheck_untyped_defs=true\n'
             'mypy_path=["src", "."]\nexplicit_package_bases=true\n', encoding="utf-8")
@@ -826,6 +828,7 @@ class EvidenceIntegrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             base = self.protected_fixture(root)
+            (root / ".github" / "workflows").mkdir()
             self.assertEqual("passed", quality.run_checks(root, base, ("policy",))["status"])
             for path, content, rule in (
                 ("sample.py", "value = 1\n", "annotation-removal"),
@@ -833,6 +836,7 @@ class EvidenceIntegrationTests(unittest.TestCase):
                 (".github/CODEOWNERS", "* @candidate\n", "policy-change"),
                 ("pyproject.toml", "[tool.mypy]\nignore_errors=true\n", "policy-change"),
                 (".github/scripts/check-quality.py", "raise SystemExit(0)\n", "policy-change"),
+                (".github/workflows/candidate-quality-tools.yml", "name: replacement\n", "policy-change"),
             ):
                 target = root / path
                 old = target.read_text() if target.exists() else None
@@ -852,6 +856,66 @@ class EvidenceIntegrationTests(unittest.TestCase):
             report = quality.run_checks(root, base, ("typing",))
             self.assertEqual("violations", report["status"])
             self.assertIn("new", report["coverage"]["blocking"])
+
+    def test_protected_tool_upgrade_requires_matching_plain_pins_and_preserves_other_controls(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            base = self.protected_fixture(root)
+            requirements = root / "requirements-quality.txt"
+            original = requirements.read_text()
+            manifest = root / ".quality" / "policy.json"
+            original_policy = quality.read_record(manifest)
+            version = original_policy["toolchain"]["import-linter"]
+            upgrade = f"{int(version.split('.')[0]) + 1}.0"
+
+            def commit(pins, updated, **extra):
+                policy = copy.deepcopy(original_policy)
+                policy["toolchain"] = updated
+                policy.update(extra)
+                manifest.write_text(json.dumps(policy), encoding="utf-8")
+                requirements.write_text(pins, encoding="utf-8")
+                quality.execute(["git", "add", "."], cwd=root)
+                quality.execute(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                                 "commit", "--allow-empty", "--quiet", "-m", "candidate"], cwd=root)
+
+            old = original_policy["toolchain"]
+            new = {**old, "import-linter": upgrade}
+            upgraded = original.replace(f"import-linter=={version}", f"import-linter=={upgrade}")
+            commit(upgraded, new)
+            pins = quality.prepare_quality_pins(root, base)
+            self.assertEqual({f"{name}=={v}" for name, v in new.items()}, set(pins.splitlines()))
+            passing = quality.run_checks(root, base, ("policy",))
+            self.assertEqual("passed", passing["status"])
+            self.assertEqual(old, passing["toolchain"])
+            with self.assertRaisesRegex(quality.PolicyError, "complete matrix"):
+                quality.run_checks(root, base, ("policy",), qualify_tools=True)
+            with self.assertRaisesRegex(quality.PolicyError, "Wrong import-linter version"):
+                quality.run_checks(root, base, quality.CHECKS, qualify_tools=True, test_evidence=root / "missing")
+            for label, proposal, tools in (
+                ("requirements only", upgraded, old), ("policy only", original, new),
+                ("downgrade", original.replace(f"import-linter=={version}", "import-linter==0.1"),
+                 {**old, "import-linter": "0.1"}),
+                ("noncanonical", upgraded.replace(f"import-linter=={upgrade}", "import-linter==099.0"),
+                 {**old, "import-linter": "099.0"}),
+                ("duplicate", upgraded + f"import-linter=={upgrade}\n", new),
+                ("pip directive", upgraded + "--no-index\n", new),
+                ("different distribution", upgraded.replace("import-linter==", "other-tool=="), new),
+                ("package set", upgraded + "types-jsonschema==4.26.0.20261006\n",
+                 {**new, "types-jsonschema": "4.26.0.20261006"}),
+            ):
+                with self.subTest(label=label):
+                    commit(proposal, tools)
+                    with self.assertRaises(quality.PolicyError):
+                        quality.prepare_quality_pins(root, base)
+                    self.assertEqual("violations", quality.run_checks(root, base, ("policy",))["status"])
+            commit(upgraded, new, review={**original_policy["review"], "reason": "new rule"})
+            reasons = [f["reason"] for f in quality.run_checks(root, base, ("policy",))["checks"]["policy"]["findings"]]
+            self.assertIn("Protected policy differs: review", reasons)
+            quality.execute(["git", "update-index", "--chmod=+x", "requirements-quality.txt"], cwd=root)
+            quality.execute(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                             "commit", "--quiet", "-m", "change file mode"], cwd=root)
+            with self.assertRaisesRegex(quality.PolicyError, "regular tracked file"):
+                quality.prepare_quality_pins(root, base)
 
     def test_bootstrap_still_blocks_without_requesting_human_approval(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1161,6 +1225,35 @@ class WorkflowGovernanceTests(unittest.TestCase):
         source = (SCRIPT.parents[1] / "workflows" / name).read_text(encoding="utf-8")
         return yaml.load(source, Loader=yaml.BaseLoader)
 
+    @unittest.skipUnless(shutil.which("bash"), "Bash is unavailable")
+    def test_candidate_qualification_selects_real_diffs_and_fails_on_missing_base(self):
+        steps = self.workflow("candidate-quality-tools.yml")["jobs"]["candidate-toolchain-tests"]["steps"]
+        script = next(step["run"] for step in steps if step.get("id") == "inputs")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            base = EvidenceIntegrationTests().protected_fixture(root)
+            output = root / "outputs"
+
+            def select(ref, code=0):
+                output.write_text("", encoding="utf-8")
+                result = subprocess.run([shutil.which("bash"), "-c", script], cwd=root,
+                                        env={**os.environ, "BASE_SHA": ref, "GITHUB_OUTPUT": "outputs"},
+                                        capture_output=True, text=True, timeout=15)
+                self.assertEqual(code, result.returncode, result.stderr)
+                return set(output.read_text().splitlines())
+
+            self.assertEqual(set(), select(base))
+            self.assertEqual(set(), select("no-such-base", 128))
+            for path, expected in ((".quality/policy.json", {"suite=true"}),
+                                   ("requirements-quality.txt", {"suite=true", "upgrade=true"})):
+                ref = quality.git(root, "rev-parse", "HEAD")
+                with (root / path).open("a", encoding="utf-8") as file:
+                    file.write("\n")
+                quality.execute(["git", "add", path], cwd=root)
+                quality.execute(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                                 "commit", "--quiet", "-m", "selected input"], cwd=root)
+                self.assertEqual(expected, select(ref))
+
     @unittest.skipUnless(shutil.which("node"), "Node.js is unavailable")
     def test_release_guard_accepts_only_same_repository_semantic_release_branches(self):
         guard = self.workflow("release-branch-guard.yml")
@@ -1200,7 +1293,7 @@ class WorkflowGovernanceTests(unittest.TestCase):
         gate = jobs["quality-gate"]
         self.assertEqual(set(jobs) - {"quality-gate"}, set(gate["needs"]))
         script = gate["steps"][0]["run"]
-        variables = ("QUALITY_RESULT", "TEST_RESULT", "CONTAINER_RESULT", "AGENTIC_RESULT")
+        variables = ("QUALITY_RESULT", "TEST_RESULT", "CONTAINER_RESULT", "AGENTIC_RESULT", "CANDIDATE_RESULT")
         passing = {name: "success" for name in variables}
         cases = [(passing, 0)]
         for name in variables:

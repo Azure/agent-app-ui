@@ -1,12 +1,7 @@
 name: Candidate quality tools
 
 on:
-  pull_request:
-    branches: [develop, main]
-    paths:
-      - requirements-quality.txt
-      - .quality/policy.json
-      - .github/workflows/candidate-quality-tools.yml
+  workflow_call:
 
 permissions:
   contents: read
@@ -14,9 +9,9 @@ permissions:
 jobs:
   candidate-toolchain-tests:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
-      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || github.sha }}
       INLINE_ORCH_TESTS: "1"
     steps:
       - name: Check out candidate
@@ -24,7 +19,72 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Identify qualification inputs
+        id: inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          pins=$(git diff --name-only "$BASE_SHA" HEAD -- requirements-quality.txt)
+          inputs=$(git diff --name-only "$BASE_SHA" HEAD -- requirements-quality.txt .quality/policy.json .github/workflows/candidate-quality-tools.yml)
+          if [[ -n "$inputs" ]]
+          then
+            echo "suite=true" >> "$GITHUB_OUTPUT"
+          fi
+          if [[ -n "$pins" ]]
+          then
+            echo "upgrade=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Set up Python
+        if: steps.inputs.outputs.suite == 'true'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Select protected evidence runner and quality requirements
+        if: steps.inputs.outputs.suite == 'true'
+        shell: bash
+        env:
+          UPGRADE: ${{ steps.inputs.outputs.upgrade }}
+        run: |
+          set -euo pipefail
+          git show "$BASE_SHA:.github/scripts/check-quality.py" > "$RUNNER_TEMP/check-quality.py"
+          git show "$BASE_SHA:.github/scripts/run-unittest.py" > "$RUNNER_TEMP/run-unittest.py"
+          if [[ "$UPGRADE" == true ]]
+          then
+            python -I "$RUNNER_TEMP/check-quality.py" --base-ref "$BASE_SHA" --prepare-quality-pins "$RUNNER_TEMP/quality-pins.txt"
+          else
+            git show "$BASE_SHA:requirements-quality.txt" > "$RUNNER_TEMP/quality-pins.txt"
+          fi
+      - name: Read protected same-run unittest evidence
+        if: steps.inputs.outputs.upgrade == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: quality-unittest
+          path: ${{ runner.temp }}/tool-evidence
+      - name: Qualify proposed wheels against protected regression cases and the full matrix
+        if: steps.inputs.outputs.upgrade == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/quality-base" "$BASE_SHA"
+          cd "$RUNNER_TEMP/quality-base"
+          python -I -m venv "$RUNNER_TEMP/tool-trial"
+          trial="$RUNNER_TEMP/tool-trial/bin/python"
+          "$trial" -I -m pip --isolated install --index-url https://pypi.org/simple --only-binary=:all: -r "$RUNNER_TEMP/quality-pins.txt" -r .github/scripts/requirements.txt
+          "$trial" -I -m pip install -r requirements.txt -c "$RUNNER_TEMP/quality-pins.txt"
+          "$trial" -I -m pip check
+          "$trial" -I -m unittest discover -s tests -p test_quality_policy.py -v
+          cd "$GITHUB_WORKSPACE"
+          "$trial" -I "$RUNNER_TEMP/check-quality.py" --qualify-tools --check all --base-ref "$BASE_SHA" --test-evidence "$RUNNER_TEMP/tool-evidence/unittest.json" --report .artifacts/proposed-matrix.json
+      - name: Retain the prospective matrix separately
+        if: always() && steps.inputs.outputs.upgrade == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: candidate-matrix
+          path: .artifacts/proposed-matrix.json
+          if-no-files-found: error
+          retention-days: 7
       - name: Check out qualified orchestrator test sources
+        if: steps.inputs.outputs.suite == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Azure/agent-app-orchestrator
@@ -32,33 +92,26 @@ jobs:
           path: .integration-orchestrator
           persist-credentials: false
       - name: Stage orchestrator outside the UI checkout
+        if: steps.inputs.outputs.suite == 'true'
         run: |
           mv .integration-orchestrator "$RUNNER_TEMP/inline-orchestrator"
           printf 'INLINE_ORCH_TEST_ROOT=%s\nINLINE_ORCH_TEST_PYTHON=%s\n' \
             "$RUNNER_TEMP/inline-orchestrator" "$RUNNER_TEMP/orchestrator-test-env/bin/python" >> "$GITHUB_ENV"
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
       - name: Install isolated orchestrator test dependencies
+        if: steps.inputs.outputs.suite == 'true'
         run: |
           python -m venv "$RUNNER_TEMP/orchestrator-test-env"
           "$INLINE_ORCH_TEST_PYTHON" -m pip install -r "$INLINE_ORCH_TEST_ROOT/requirements-hosted.txt" -r tests/requirements-orchestrator.txt
           "$INLINE_ORCH_TEST_PYTHON" -m pip check
-      - name: Select protected unittest evidence runner
-        shell: bash
-        run: |
-          set -euo pipefail
-          for file in .github/scripts/check-quality.py .github/scripts/run-unittest.py; do
-            git show "$BASE_SHA:$file" > "$RUNNER_TEMP/$(basename "$file")"
-          done
       - name: Install runtime and candidate quality dependencies
+        if: steps.inputs.outputs.suite == 'true'
         run: |
-          python -m pip install -r requirements.txt -r requirements-test.txt -r requirements-quality.txt
+          python -m pip install -r requirements.txt -r requirements-test.txt -r "$RUNNER_TEMP/quality-pins.txt"
           python -m pip check
           python -m pip install --no-deps -e .
           python -m pip check
       - name: Verify installed quality tool versions
+        if: steps.inputs.outputs.suite == 'true'
         run: |
           python - <<'PY'
           import importlib.metadata
@@ -72,11 +125,13 @@ jobs:
           print(f"Candidate quality tool versions: {actual}")
           PY
       - name: Install Chromium for offline browser tests
+        if: steps.inputs.outputs.suite == 'true'
         run: python -m playwright install --with-deps chromium
       - name: Run full unittest suite with candidate quality tools
+        if: steps.inputs.outputs.suite == 'true'
         run: python "$RUNNER_TEMP/run-unittest.py" --base-ref "$BASE_SHA" --report .artifacts/candidate-unittest.json
       - name: Retain separate unittest evidence
-        if: always()
+        if: always() && steps.inputs.outputs.suite == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: candidate-unittest

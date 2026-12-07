@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- **Quality tool updates.** Qualify synchronized version upgrades of existing
+  tools against protected regression cases and the candidate suite without
+  changing the pins used to enforce the pull request's quality gate.
 - **Azure Identity dependency resolution.** Pin MSAL to 1.39.0 so Azure
   Identity 1.27.0 can be installed in the UI and its container.
 - **Shared engineering workflow.** Link contributors to the central process
