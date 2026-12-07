@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import asyncio
 import base64
+import copy
 import logging
 from pathlib import Path
 from collections.abc import Awaitable, Callable
@@ -26,7 +27,9 @@ from gpt_rag_ui.config.dependencies import get_config
 from gpt_rag_ui.config.native import (
     CONVERSATION_TITLE, LEGACY_REOPEN_COMMAND, REOPEN_COMMAND, load_native_settings,
 )
-from gpt_rag_ui.services.citations import replace_source_reference_links, format_hosted_citation_sources
+from gpt_rag_ui.services.citations import (
+    CITATION_MARKER, format_native_citation_sources, replace_source_reference_links, rewrite_native_citations,
+)
 from gpt_rag_ui.services.native_presentation import presentations, text_projection
 from gpt_rag_ui.services.native import (
     NativeService, NativePrincipal, NativeNotFound, NativeUnavailable,
@@ -90,23 +93,23 @@ async def display_output(id: str, value: Any) -> str:
         "copilot_session_id": auth.get("copilot_session_id", ""),
     }
     references: set[str] = set()
-    content = replace_source_reference_links(text_output(value), references, **binding)
 
     def collect_annotations(item: Any, admitted: bool = False) -> list[dict[str, Any]]:
+        """Collect assistant text parts, keeping each annotation with its span's text."""
         if isinstance(item, list):
-            return [citation for child in item for citation in collect_annotations(child, admitted)]
-        if not isinstance(item, dict):
-            return []
-        if item.get("type") in ("progress", "response.in_progress", "workflow_progress"):
+            return [part for child in item for part in collect_annotations(child, admitted)]
+        if not isinstance(item, dict) or item.get("type") in ("progress", "response.in_progress", "workflow_progress"):
             return []
         if "role" in item:
             if item["role"] != "assistant":
                 return []
             admitted = item.get("type") in (None, "message")
-        found = [
-            citation for citation in item.get("annotations", []) or []
-            if admitted and isinstance(citation, dict) and citation.get("type") == "url_citation"
-        ]
+        found = []
+        if (
+            admitted and item.get("type", item.get("$type")) in ("text", "output_text")
+            and isinstance(item.get("text"), str)
+        ):
+            found.append(item)
         for key in ("output", "messages", "content", "contents", "items", "response", "data", "conversationHistory"):
             if key in item:
                 found.extend(collect_annotations(item[key], admitted))
@@ -115,7 +118,10 @@ async def display_output(id: str, value: Any) -> str:
     def annotations(item: Any) -> list[dict[str, Any]]:
         return collect_annotations(item)
 
-    return content + format_hosted_citation_sources(annotations(value), references, **binding)
+    rewritten = copy.deepcopy(value) if isinstance(value, (dict, list)) else value
+    sources = rewrite_native_citations(annotations(rewritten), **binding)
+    content = replace_source_reference_links(text_output(rewritten), references, **binding)
+    return CITATION_MARKER.sub("", content) + format_native_citation_sources(sources)
 
 
 def visual_elements(value: Any) -> list[cl.CustomElement]:

@@ -22,6 +22,17 @@
   base language. The reopen command is `/reopen <id>`; `/reabrir <id>` is still accepted
   so hints already shown to users keep working. Sessions saved before this change keep
   their stored title.
+- **Native Search citations render as numbered sources.** Answers grounded by the
+  Foundry `azure_ai_search` tool showed raw markers such as `【10:2†source】` and no
+  sources, because the UI only collected raw `url_citation` annotations while Agent
+  Framework delivers `citation` annotations with `annotated_regions`, and the citation
+  `url` is always the Azure AI Search service root. Each annotated marker now becomes
+  `[N]`, markers without a valid annotation are removed, and a numbered, deduplicated
+  **Sources** list is appended. A source is linked only through the authenticated
+  download route, using the cited document path (`additional_properties.filepath`)
+  under the configured documents container or a same-account blob reference; Search
+  endpoints, foreign storage accounts, query URLs and non-https targets are never
+  linked, and titles are rendered as inert text.
 
 ## [v3.7.6] - 2026-11-27
 
