@@ -2,11 +2,19 @@
 
 ## [Unreleased]
 
+- **Azure Identity dependency resolution.** Pin MSAL to 1.39.0 so Azure
+  Identity 1.27.0 can be installed in the UI and its container.
 - **Shared engineering workflow.** Link contributors to the central process
   and apply `spec-driven` when issue triage recommends the higher-risk path.
 
 ### Fixed
 
+- **Native chat reaches the Container Apps orchestrator.** The Durable client now
+  addresses generation-1 entity and orchestrator names (`dafx-<agent>`), which the
+  orchestrator's `isolated_v2` worker registers. Before this fix, the UI used
+  `entity_version=2`, so every turn was sent to `dafx-v2-agent-lz-conversation`, the
+  worker raised `EntityNotRegisteredError`, and the chat polled until its deadline
+  without an answer. Agent turns, session history reads and workflow starts are fixed.
 - **Native chat text is shown in English.** The native Chainlit handlers hardcoded
   Portuguese user-facing text (chat profiles, attachment notice, history, review
   actions, errors and the reopen hint), bypassing the Chainlit translations, so every
