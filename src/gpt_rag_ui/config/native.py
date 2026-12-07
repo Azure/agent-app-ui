@@ -14,6 +14,11 @@ ApplicationMode = Literal["conversational", "workflow", "both"]
 OrchestrationHost = Literal["hosted", "container_apps"]
 HostedAuthMode = Literal["user_delegated", "service_identity"]
 
+CONVERSATION_TITLE = "Chat"
+REOPEN_COMMAND = "/reopen "
+# Accepted so reopen instructions already shown to users keep working.
+LEGACY_REOPEN_COMMAND = "/reabrir "
+
 
 class NativeConfig(Protocol):
     def get(self, key: str, default: str = "", type: type = str) -> str:
@@ -86,7 +91,7 @@ class NativeSettings:
     scheduler_binding: str = ""
     agent_name: str = ""
     workflow_name: str = ""
-    workflow_title: str = "Pesquisa e revisão"
+    workflow_title: str = "Research and review"
     history: bool = False
     feedback: bool = False
     private_uploads: bool = False
@@ -154,7 +159,7 @@ def load_native_settings(config: NativeConfig) -> NativeSettings | None:
         private_container=read(config, "CONVERSATION_DOCUMENTS_STORAGE_CONTAINER"),
         token_audience=read(config, "NATIVE_UI_TOKEN_AUDIENCE", read(config, "CLIENT_ID")),
         tenant_id=read(config, "OAUTH_AZURE_AD_TENANT_ID", read(config, "AZURE_TENANT_ID")),
-        workflow_title=read(config, "WORKFLOW_DISPLAY_NAME", "Pesquisa e revisão"),
+        workflow_title=read(config, "WORKFLOW_DISPLAY_NAME", "Research and review"),
     )
     auth_mode = load_hosted_auth_mode(config)
     if host == "hosted":

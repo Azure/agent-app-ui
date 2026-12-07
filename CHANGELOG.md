@@ -18,6 +18,13 @@
   `entity_version=2`, so every turn was sent to `dafx-v2-agent-lz-conversation`, the
   worker raised `EntityNotRegisteredError`, and the chat polled until its deadline
   without an answer. Agent turns, session history reads and workflow starts are fixed.
+- **Native chat text is shown in English.** The native Chainlit handlers hardcoded
+  Portuguese user-facing text (chat profiles, attachment notice, history, review
+  actions, errors and the reopen hint), bypassing the Chainlit translations, so every
+  user saw Portuguese regardless of browser language. They now use English, the product
+  base language. The reopen command is `/reopen <id>`; `/reabrir <id>` is still accepted
+  so hints already shown to users keep working. Sessions saved before this change keep
+  their stored title.
 - **Native Search citations render as numbered sources.** Answers grounded by the
   Foundry `azure_ai_search` tool showed raw markers such as `【10:2†source】` and no
   sources, because the UI only collected raw `url_citation` annotations while Agent

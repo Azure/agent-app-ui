@@ -222,7 +222,7 @@ def text_projection(value: Any, admitted: bool = False) -> str:
     if not isinstance(value, dict):
         return ""
     if isinstance(value.get("draft"), str):
-        text = f"{value.get('status', 'Revisão')}\n\n{value['draft']}"
+        text = f"{value.get('status', 'Review')}\n\n{value['draft']}"
         # Reuse the typed-result admission boundary, including future-version
         # markdown. A text-only reader must not lose saved source values.
         for presentation in _presentations(value):
