@@ -4,6 +4,8 @@
 
 - **Shared engineering workflow.** Link contributors to the central process
   and apply `spec-driven` when issue triage recommends the higher-risk path.
+- **Architecture checks.** Pin import-linter 2.17 in both the development
+  requirements and the quality toolchain manifest.
 
 ## [v3.7.6] - 2026-11-27
 
