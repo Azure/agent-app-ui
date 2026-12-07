@@ -169,6 +169,12 @@ orchestrator.
   workflows receive the protected-policy integrity guard, not unrelated
   automations. Changing the guardrails requires explicit maintainer
   authorization, never a candidate's own approval metadata.
+- After [ADR-003](docs/adr/ADR-003-quality-tool-upgrades.md) is adopted on
+  the target, upgrade an existing quality tool by changing its exact version
+  in both `requirements-quality.txt` and `.quality/policy.json`. Keep the
+  protected requirements layout. Tool additions, downgrades and control
+  changes remain separate governance decisions. Qualification is additional
+  to the protected-base matrix, not a substitute for it.
 - Do not disable required checks or leave permanent bypasses. Any expressly
   authorized administrative exception must be limited to the intended pull
   requests and removed immediately afterward.
