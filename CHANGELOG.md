@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- **Azure Identity dependency resolution.** Pin MSAL to 1.39.0 so Azure
+  Identity 1.27.0 can be installed in the UI and its container.
 - **Shared engineering workflow.** Link contributors to the central process
   and apply `spec-driven` when issue triage recommends the higher-risk path.
 
