@@ -24,7 +24,7 @@ safe-outputs:
     max: 1
     target: triggering
   add-labels:
-    allowed: ["triaged"]
+    allowed: ["triaged", "spec-driven"]
     max: 1
     target: triggering
 timeout-minutes: 10
@@ -66,11 +66,11 @@ The Agent Landing Zone repositories are:
    issue does not give. For a bug, check for steps to reproduce, expected and
    actual result, version and deployment mode. For a feature, check for the
    problem, expected result and acceptance criteria.
-6. Suggested path. Suggest `complex` when the work changes more than one
+6. Suggested path. Suggest `spec-driven` when the work changes more than one
    repository, has unclear requirements, needs more than one pull request,
    or changes a contract, configuration key or deployment parameter.
-   Otherwise suggest `simple`. Do not apply the `complex` label. The
-   maintainer decides.
+   Otherwise suggest `direct`. When `spec-driven` is suggested, add the
+   `spec-driven` label. A maintainer can remove it to choose the direct path.
 7. Call `add_comment` once with this format:
 
    ```markdown
@@ -83,13 +83,14 @@ The Agent Landing Zone repositories are:
    | Affected repositories | <repositories> |
    | Possible duplicates | <links or None found> |
    | Missing information | <items or None> |
-   | Suggested path | <simple or complex>: <one-line reason> |
+   | Suggested path | <direct or spec-driven>: <one-line reason> |
 
    A maintainer confirms this triage, sets the Milestone and moves the issue
    to Backlog.
    ```
 
-8. Call `add_labels` with `triaged`.
+8. Call `add_labels` with `triaged`. If the suggested path is `spec-driven`,
+   also add `spec-driven`.
 
 Do not edit the issue title or body. Do not add assignees or other labels.
 Do not close the issue. Keep the comment short and factual.
