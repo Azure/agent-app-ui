@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- **Shared engineering workflow.** Link contributors to the central process
+  and apply `spec-driven` when issue triage recommends the higher-risk path.
+
 ### Fixed
 
 - **Native chat text is shown in English.** The native Chainlit handlers hardcoded
