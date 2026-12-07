@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import asyncio
 import base64
+import copy
 import logging
 from pathlib import Path
 from collections.abc import Awaitable, Callable
@@ -90,8 +91,33 @@ async def display_output(id: str, value: Any) -> str:
         "copilot_session_id": auth.get("copilot_session_id", ""),
     }
     references: set[str] = set()
-    # Markers become [N] before projection; markers without a valid annotation are stripped.
-    rewritten, sources = rewrite_native_citations(value, **binding)
+
+    def collect_annotations(item: Any, admitted: bool = False) -> list[dict[str, Any]]:
+        """Collect assistant text parts, keeping each annotation with its span's text."""
+        if isinstance(item, list):
+            return [part for child in item for part in collect_annotations(child, admitted)]
+        if not isinstance(item, dict) or item.get("type") in ("progress", "response.in_progress", "workflow_progress"):
+            return []
+        if "role" in item:
+            if item["role"] != "assistant":
+                return []
+            admitted = item.get("type") in (None, "message")
+        found = []
+        if (
+            admitted and item.get("type", item.get("$type")) in ("text", "output_text")
+            and isinstance(item.get("text"), str)
+        ):
+            found.append(item)
+        for key in ("output", "messages", "content", "contents", "items", "response", "data", "conversationHistory"):
+            if key in item:
+                found.extend(collect_annotations(item[key], admitted))
+        return found
+
+    def annotations(item: Any) -> list[dict[str, Any]]:
+        return collect_annotations(item)
+
+    rewritten = copy.deepcopy(value) if isinstance(value, (dict, list)) else value
+    sources = rewrite_native_citations(annotations(rewritten), **binding)
     content = replace_source_reference_links(text_output(rewritten), references, **binding)
     return CITATION_MARKER.sub("", content) + format_native_citation_sources(sources)
 

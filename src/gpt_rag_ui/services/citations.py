@@ -1,6 +1,5 @@
 """Citation rendering shared by live chat and restored history."""
 
-import copy
 import logging
 import os
 import re
@@ -437,8 +436,6 @@ MAX_NATIVE_CITATION_ANNOTATIONS = 200
 MAX_NATIVE_CITATION_SOURCES = 50
 MAX_NATIVE_CITATION_TITLE = 300
 _MAX_ANNOTATION_REGIONS = 16
-_NATIVE_PROGRESS_TYPES = ("progress", "response.in_progress", "workflow_progress")
-_NATIVE_CHILD_KEYS = ("output", "messages", "content", "contents", "items", "response", "data", "conversationHistory")
 _NATIVE_CITATION_TYPES = ("citation", "url_citation")
 _UNSAFE_BLOB_PATH = re.compile(r"[%\\?#\x00-\x1f\x7f-\x9f]")
 _SEARCH_HOST_SUFFIXES = (".search.windows.net", ".search.azure.us", ".search.azure.cn")
@@ -510,26 +507,23 @@ def _citation_title(annotation: dict) -> str:
 
 
 def rewrite_native_citations(
-    value: Any,
+    text_parts: list[dict[str, Any]],
     *,
     conversation_id: str = "",
     principal_id: str = "",
     copilot_session_id: str = "",
-) -> tuple[Any, list[dict[str, Optional[str]]]]:
+) -> list[dict[str, Optional[str]]]:
     """Replace annotated source markers in admitted assistant text with ``[N]``.
 
-    Returns a rewritten copy of ``value`` and the numbered sources. Admitted
+    Updates the supplied text parts and returns the numbered sources. Admitted
     annotations whose span does not point at a marker are still listed as
     sources (after the numbered ones) but never alter the text.
     """
-    if not isinstance(value, (dict, list)):
-        return value, []
     binding = {
         "conversation_id": conversation_id,
         "principal_id": principal_id,
         "copilot_session_id": copilot_session_id,
     }
-    rewritten = copy.deepcopy(value)
     sources: list[dict[str, Optional[str]]] = []
     numbers: dict[tuple[str, str], int] = {}
     resolved: dict[str, Optional[str]] = {}
@@ -590,31 +584,11 @@ def rewrite_native_citations(
                 text = f"{text[:start]}[{source_number}]{text[end:]}"
         content["text"] = text
 
-    def walk(item: Any, admitted: bool) -> None:
-        if isinstance(item, list):
-            for child in item:
-                walk(child, admitted)
-            return
-        if not isinstance(item, dict) or item.get("type") in _NATIVE_PROGRESS_TYPES:
-            return
-        if "role" in item:
-            if item["role"] != "assistant":
-                return
-            admitted = item.get("type") in (None, "message")
-        if (
-            admitted
-            and item.get("type", item.get("$type")) in ("text", "output_text")
-            and isinstance(item.get("text"), str)
-        ):
-            rewrite_text(item)
-        for key in _NATIVE_CHILD_KEYS:
-            if key in item:
-                walk(item[key], admitted)
-
-    walk(rewritten, False)
+    for part in text_parts:
+        rewrite_text(part)
     for annotation in unmatched:
         number(annotation)
-    return rewritten, sources
+    return sources
 
 
 def _markdown_href(href: str) -> str:
