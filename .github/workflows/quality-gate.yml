@@ -181,10 +181,14 @@ jobs:
           --mount "type=bind,source=$RUNNER_TEMP/inline-orchestrator,target=/orchestrator,readonly"
           "gpt-rag-ui-quality:$GITHUB_SHA" python /tests/container_smoke.py
 
+  candidate-tools:
+    needs: unit-tests
+    uses: ./.github/workflows/candidate-quality-tools.yml
+
   quality-gate:
     name: quality-gate
     if: always()
-    needs: [quality, unit-tests, container-tests, agentic-assets]
+    needs: [quality, unit-tests, container-tests, agentic-assets, candidate-tools]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -192,12 +196,14 @@ jobs:
       TEST_RESULT: ${{ needs.unit-tests.result }}
       CONTAINER_RESULT: ${{ needs.container-tests.result }}
       AGENTIC_RESULT: ${{ needs.agentic-assets.result }}
+      CANDIDATE_RESULT: ${{ needs.candidate-tools.result }}
     steps:
       - name: Require every prerequisite job to succeed
         shell: bash
         run: |
           set -euo pipefail
-          for prerequisite in QUALITY_RESULT TEST_RESULT CONTAINER_RESULT AGENTIC_RESULT; do
+          for prerequisite in QUALITY_RESULT TEST_RESULT CONTAINER_RESULT AGENTIC_RESULT CANDIDATE_RESULT
+          do
             result="${!prerequisite:-}"
             if [[ "$result" != "success" ]]; then
               echo "::error::$prerequisite finished with '${result:-missing}'"
