@@ -43,7 +43,8 @@ import native.durable as runtime
 
 request = json.load(sys.stdin)
 assert Path(runtime.__file__).resolve() == Path(request["source"]).resolve()
-assert importlib.metadata.version("durabletask") == "1.12.0"
+# This worker process follows the Orchestrator's container-apps pins, not UI's.
+assert importlib.metadata.version("durabletask") == "1.13.0"
 assert importlib.metadata.version("agent-framework-durabletask") == "1.0.0b261029"
 binding = request["binding"]
 parsed = runtime.scheduler_binding(binding)
