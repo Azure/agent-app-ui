@@ -399,7 +399,7 @@ class PublishedClientShapeTests(unittest.IsolatedAsyncioTestCase):
         hub = Mock(spec=TaskHubGrpcClient)
         hub.schedule_new_orchestration.return_value = "run-1"
         hub.get_orchestration_state.return_value = SimpleNamespace(
-            name="dafx-v2-agent-lz-research-review", runtime_status=OrchestrationStatus.RUNNING,
+            name="dafx-agent-lz-research-review", runtime_status=OrchestrationStatus.RUNNING,
             serialized_custom_status=json.dumps({"pending_requests": {"review-1": {
                 "request_id": "review-1", "source_executor_id": "human-review",
                 "data": {"topic": "test", "draft": "draft"}, "response_type": "ReviewDecision",
@@ -408,7 +408,7 @@ class PublishedClientShapeTests(unittest.IsolatedAsyncioTestCase):
         client = NativeDurableClient(settings(), client=hub)
         self.assertEqual(await client.start({"topic": "test"}, "run-1"), "run-1")
         hub.schedule_new_orchestration.assert_called_once()
-        self.assertEqual(hub.schedule_new_orchestration.call_args.args, ("dafx-v2-agent-lz-research-review",))
+        self.assertEqual(hub.schedule_new_orchestration.call_args.args, ("dafx-agent-lz-research-review",))
         self.assertEqual(hub.schedule_new_orchestration.call_args.kwargs["instance_id"], "run-1")
         progress = await client.progress("run-1")
         self.assertEqual(progress["pending"][0]["request_id"], "review-1")
@@ -434,7 +434,7 @@ class PublishedClientShapeTests(unittest.IsolatedAsyncioTestCase):
     async def test_durable_completion_uses_native_output_codec(self):
         hub = Mock(spec=TaskHubGrpcClient)
         state = SimpleNamespace(
-            name="dafx-v2-agent-lz-research-review", runtime_status=OrchestrationStatus.COMPLETED,
+            name="dafx-agent-lz-research-review", runtime_status=OrchestrationStatus.COMPLETED,
             serialized_output='[{"status":"rejected","draft":"draft"}]',
             serialized_custom_status="{}",
         )

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import asyncio
 import base64
+import copy
 import logging
 from pathlib import Path
 from collections.abc import Awaitable, Callable
@@ -23,8 +24,12 @@ from gpt_rag_ui.clients.native_hosted import NativeHostedClient, HostedToolFailu
 from gpt_rag_ui.clients.native_attachments import InlineAttachment, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS
 from gpt_rag_ui.clients.native_metadata import CosmosMetadata, MemoryMetadata, MetadataConflict
 from gpt_rag_ui.config.dependencies import get_config
-from gpt_rag_ui.config.native import load_native_settings
-from gpt_rag_ui.services.citations import replace_source_reference_links, format_hosted_citation_sources
+from gpt_rag_ui.config.native import (
+    CONVERSATION_TITLE, LEGACY_REOPEN_COMMAND, REOPEN_COMMAND, load_native_settings,
+)
+from gpt_rag_ui.services.citations import (
+    CITATION_MARKER, format_native_citation_sources, replace_source_reference_links, rewrite_native_citations,
+)
 from gpt_rag_ui.services.native_presentation import presentations, text_projection
 from gpt_rag_ui.services.native import (
     NativeService, NativePrincipal, NativeNotFound, NativeUnavailable,
@@ -56,7 +61,7 @@ async def principal() -> NativePrincipal:
     assert _get_auth_info is not None
     auth = await _get_auth_info()
     if not auth.get("authorized") or auth.get("copilot_auth_mode") == "anonymous" or not auth.get("access_token"):
-        raise PermissionError("Entre para continuar.")
+        raise PermissionError("Sign in to continue.")
     # This context comes from the existing authenticated session/OAuth refresh boundary,
     # not Action payload, headers, or a service identity.
     return NativePrincipal(
@@ -88,23 +93,23 @@ async def display_output(id: str, value: Any) -> str:
         "copilot_session_id": auth.get("copilot_session_id", ""),
     }
     references: set[str] = set()
-    content = replace_source_reference_links(text_output(value), references, **binding)
 
     def collect_annotations(item: Any, admitted: bool = False) -> list[dict[str, Any]]:
+        """Collect assistant text parts, keeping each annotation with its span's text."""
         if isinstance(item, list):
-            return [citation for child in item for citation in collect_annotations(child, admitted)]
-        if not isinstance(item, dict):
-            return []
-        if item.get("type") in ("progress", "response.in_progress", "workflow_progress"):
+            return [part for child in item for part in collect_annotations(child, admitted)]
+        if not isinstance(item, dict) or item.get("type") in ("progress", "response.in_progress", "workflow_progress"):
             return []
         if "role" in item:
             if item["role"] != "assistant":
                 return []
             admitted = item.get("type") in (None, "message")
-        found = [
-            citation for citation in item.get("annotations", []) or []
-            if admitted and isinstance(citation, dict) and citation.get("type") == "url_citation"
-        ]
+        found = []
+        if (
+            admitted and item.get("type", item.get("$type")) in ("text", "output_text")
+            and isinstance(item.get("text"), str)
+        ):
+            found.append(item)
         for key in ("output", "messages", "content", "contents", "items", "response", "data", "conversationHistory"):
             if key in item:
                 found.extend(collect_annotations(item[key], admitted))
@@ -113,7 +118,10 @@ async def display_output(id: str, value: Any) -> str:
     def annotations(item: Any) -> list[dict[str, Any]]:
         return collect_annotations(item)
 
-    return content + format_hosted_citation_sources(annotations(value), references, **binding)
+    rewritten = copy.deepcopy(value) if isinstance(value, (dict, list)) else value
+    sources = rewrite_native_citations(annotations(rewritten), **binding)
+    content = replace_source_reference_links(text_output(rewritten), references, **binding)
+    return CITATION_MARKER.sub("", content) + format_native_citation_sources(sources)
 
 
 def visual_elements(value: Any) -> list[cl.CustomElement]:
@@ -133,15 +141,15 @@ async def render_progress(id: str, progress: dict[str, Any]) -> None:
         history = await get_service().history(await principal(), id)
         content = await display_output(id, history)
         elements = visual_elements(history)
-        await cl.Message(content=content or "Nenhuma mensagem salva.", elements=elements).send()
+        await cl.Message(content=content or "No saved messages.", elements=elements).send()
         return
     pending = progress["pending"]
-    actions = [cl.Action(name="native_refresh", payload={"id": id}, label="Atualizar andamento")]
+    actions = [cl.Action(name="native_refresh", payload={"id": id}, label="Refresh progress")]
     if len(pending) == 1:
         payload = {"id": id, "request_id": pending[0]["request_id"], "revision": progress["revision"]}
         actions.extend([
-            cl.Action(name="native_approve", payload=payload, label="Aprovar"),
-            cl.Action(name="native_reject", payload=payload, label="Rejeitar"),
+            cl.Action(name="native_approve", payload=payload, label="Approve"),
+            cl.Action(name="native_reject", payload=payload, label="Reject"),
         ])
     description = text_output(progress["output"])
     if pending:
@@ -151,8 +159,8 @@ async def render_progress(id: str, progress: dict[str, Any]) -> None:
     elements = visual_elements(visual_result)
     await cl.Message(
         content=(
-            f"Processo: **{progress['status']}**\n\n{description}\n\n"
-            f"Para retomar após reconectar, envie `/reabrir {id}`."
+            f"Process: **{progress['status']}**\n\n{description}\n\n"
+            f"To resume after reconnecting, send `{REOPEN_COMMAND}{id}`."
         ),
         actions=actions,
         elements=elements,
@@ -168,18 +176,18 @@ async def on_start() -> None:
     row = await service.create(user, application)
     cl.user_session.set("native_session_id", row["id"])
     await cl.Message(content=(
-        f"**{row['title']}**\n\nDescreva o tema para iniciar o processo."
-        if application == "workflow" else "**Conversar**"
+        f"**{row['title']}**\n\nDescribe the topic to start the process."
+        if application == "workflow" else f"**{CONVERSATION_TITLE}**"
     )).send()
     if application == "conversational" and settings.private_uploads:
         await cl.Message(content=(
-            "Anexos privados: TXT/MD, PDF, PNG/JPEG; até 3 arquivos de 64 KiB cada. "
-            "O conteúdo serializado do turno deve caber em 256 KiB. "
-            "Inclua uma mensagem de texto; anexos não são publicados no índice corporativo."
+            "Private attachments: TXT/MD, PDF, PNG/JPEG; up to 3 files of 64 KiB each. "
+            "The serialized turn content must fit in 256 KiB. "
+            "Include a text message; attachments are not published to the corporate index."
         )).send()
     if settings.history:
-        await cl.Message(content="Sessões salvas", actions=[
-            cl.Action(name="native_history", payload={}, label="Abrir histórico"),
+        await cl.Message(content="Saved sessions", actions=[
+            cl.Action(name="native_history", payload={}, label="Open history"),
         ]).send()
 
 
@@ -197,20 +205,20 @@ async def on_resume(thread: ThreadDict) -> None:
 async def handle_message(message: cl.Message) -> None:
     try:
         service, user = get_service(), await principal()
-        if message.content.startswith("/reabrir "):
-            id = message.content[len("/reabrir "):].strip()
+        if command := next((c for c in (REOPEN_COMMAND, LEGACY_REOPEN_COMMAND) if message.content.startswith(c)), None):
+            id = message.content[len(command):].strip()
             progress = await service.resume(user, id)
             cl.user_session.set("native_session_id", id)
             await render_progress(id, progress)
             return
         id = cl.user_session.get("native_session_id")
         if not id:
-            raise NativeNotFound("Abra uma sessão.")
+            raise NativeNotFound("Open a session.")
         row = await service.owned(user, id)
         attachments = []
         if message.elements:
             if row["application"] != "conversational" or not (await service.current(user)).private_uploads:
-                raise NativeUnavailable("Anexos privados não estão habilitados para esta experiência.")
+                raise NativeUnavailable("Private attachments are not enabled for this experience.")
             attachments = await read_session_attachments(message.elements)
         if row["application"] == "workflow":
             if row["native_id"]:
@@ -221,13 +229,13 @@ async def handle_message(message: cl.Message) -> None:
             turn = await service.converse(user, id, message.content, attachments)
             content = await display_output(id, turn["response"])
             if not content:
-                raise NativeUnavailable("O runtime não retornou texto de conversa.")
+                raise NativeUnavailable("The runtime did not return conversation text.")
             actions = []
             if (await service.current(user)).feedback:
                 actions = [cl.Action(
                     name="native_feedback", label=label,
                     payload={"id": id, "rating": rating, "native_ref": turn["native_ref"]},
-                ) for rating, label in ((1, "Útil"), (-1, "Não útil"))]
+                ) for rating, label in ((1, "Helpful"), (-1, "Not helpful"))]
             elements = visual_elements(turn["response"])
             await cl.Message(content=content, actions=actions, elements=elements).send()
     except (DelegationError, HostedAgentAuthenticationError) as exc:
@@ -237,13 +245,13 @@ async def handle_message(message: cl.Message) -> None:
         await cl.Message(content=str(exc)).send()
     except TimeoutError as exc:
         logger.error("Native chat failed (type=%s)", type(exc).__name__)
-        await cl.Message(content="Não foi possível concluir. Atualize antes de tentar novamente.").send()
+        await cl.Message(content="Could not complete the request. Refresh before trying again.").send()
     except (ValueError, OSError) as exc:
         logger.warning("Native input denied (type=%s)", type(exc).__name__)
-        await cl.Message(content="Entrada inválida. Verifique o texto, tipo e tamanho dos anexos.").send()
+        await cl.Message(content="Invalid input. Check the text and the attachment types and sizes.").send()
     except (AzureError, OpenAIError, RpcError, RuntimeError) as exc:
         logger.error("Native chat failed (type=%s)", type(exc).__name__)
-        await cl.Message(content="Não foi possível concluir. Atualize antes de tentar novamente.").send()
+        await cl.Message(content="Could not complete the request. Refresh before trying again.").send()
 
 
 async def handle_action(action: cl.Action) -> None:
@@ -253,25 +261,25 @@ async def handle_action(action: cl.Action) -> None:
         id = payload.get("id", "")
         if action.name == "native_history":
             items = await service.list_sessions(user)
-            await cl.Message(content="Histórico" if items else "Nenhuma sessão salva.", actions=[
+            await cl.Message(content="History" if items else "No saved sessions.", actions=[
                 cl.Action(name="native_reopen", label=item["title"], payload={"id": item["id"]})
                 for item in items
             ]).send()
         elif action.name == "native_reopen":
             row = await service.owned(user, id)
             if not (await service.current(user)).history:
-                raise NativeUnavailable("Histórico desativado.")
+                raise NativeUnavailable("History is disabled.")
             cl.user_session.set("native_session_id", id)
             if row["application"] == "conversational":
                 history = await service.history(user, id)
-                content = await display_output(id, history) or "Sessão aberta."
+                content = await display_output(id, history) or "Session opened."
                 elements = visual_elements(history)
                 await cl.Message(content=content, elements=elements).send()
             else:
                 await render_progress(id, await service.progress(user, id))
         elif action.name == "native_feedback":
             await service.feedback(user, id, payload["rating"], "", payload["native_ref"])
-            await cl.Message(content="Feedback salvo.").send()
+            await cl.Message(content="Feedback saved.").send()
         elif action.name in {"native_approve", "native_reject"}:
             result = await service.reply(
                 user, id, payload["request_id"], payload["revision"],
@@ -281,18 +289,18 @@ async def handle_action(action: cl.Action) -> None:
         elif action.name == "native_refresh":
             await render_progress(id, await service.progress(user, id))
         else:
-            raise ValueError("Ação não suportada.")
+            raise ValueError("Unsupported action.")
     except (DelegationError, HostedAgentAuthenticationError) as exc:
         if not await offer_auth_recovery(exc.code, exc.claims_challenge, user=cl.user_session.get("user")):
             await cl.Message(content=str(exc)).send()
     except HostedToolFailure as exc:
         await cl.Message(content=str(exc)).send()
     except (PermissionError, NativeNotFound, NativeUnavailable, MetadataConflict, ValueError, KeyError) as exc:
-        await cl.Message(content="Ação indisponível. Atualize a sessão.").send()
+        await cl.Message(content="Action unavailable. Refresh the session.").send()
         logger.warning("Native action denied (type=%s)", type(exc).__name__)
     except (AzureError, OpenAIError, RpcError, TimeoutError, RuntimeError) as exc:
         logger.error("Native action failed (type=%s)", type(exc).__name__)
-        await cl.Message(content="A ação falhou. Atualize antes de tentar novamente.").send()
+        await cl.Message(content="The action failed. Refresh before trying again.").send()
 
 
 def register(get_auth_info: Callable[[], Awaitable[dict[str, Any]]]) -> None:
@@ -304,9 +312,9 @@ def register(get_auth_info: Callable[[], Awaitable[dict[str, Any]]]) -> None:
         settings = get_service().settings
         items = []
         if settings.conversational:
-            items.append(cl.ChatProfile(name="Conversar", markdown_description="Conversa com o agente."))
+            items.append(cl.ChatProfile(name=CONVERSATION_TITLE, markdown_description="Chat with the agent."))
         if settings.workflow:
-            items.append(cl.ChatProfile(name=settings.workflow_title, markdown_description="Pesquisa com revisão humana."))
+            items.append(cl.ChatProfile(name=settings.workflow_title, markdown_description="Research with human review."))
         return items
 
     cl.on_chat_start(on_start)

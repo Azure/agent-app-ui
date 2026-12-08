@@ -19,7 +19,7 @@ from gpt_rag_ui.clients.native_hosted import (
 from gpt_rag_ui.clients.native_metadata import MetadataConflict, MetadataStore
 from gpt_rag_ui.clients.native_attachments import InlineAttachment, validate_inline_turn
 from gpt_rag_ui.config.appconfig import AppConfigClient
-from gpt_rag_ui.config.native import NativeSettings, load_native_settings
+from gpt_rag_ui.config.native import CONVERSATION_TITLE, NativeSettings, load_native_settings
 
 
 class NativeUnavailable(RuntimeError):
@@ -159,7 +159,7 @@ class NativeService:
             "id": id, "principal_id": principal.owner, "kind": "session",
             "host": settings.host, "application": application,
             "publication": self.publication(application), "native_id": "",
-            "title": "Conversar" if application == "conversational" else settings.workflow_title,
+            "title": CONVERSATION_TITLE if application == "conversational" else settings.workflow_title,
             "created_at": timestamp(), "updated_at": timestamp(), "busy": False,
         })
 

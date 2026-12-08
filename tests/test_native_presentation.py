@@ -67,7 +67,6 @@ class NativePresentationTests(unittest.IsolatedAsyncioTestCase):
             patch.object(native_chat.cl, "Message", side_effect=message),
             patch.object(native_chat.cl, "CustomElement", side_effect=SimpleNamespace),
             patch.object(native_chat, "replace_source_reference_links", side_effect=lambda text, *args, **kwargs: text),
-            patch.object(native_chat, "format_hosted_citation_sources", return_value=""),
         ):
             manager.start()
             self.addCleanup(manager.stop)
@@ -87,8 +86,8 @@ class NativePresentationTests(unittest.IsolatedAsyncioTestCase):
         completed = json.dumps({"status": "approved", "draft": expected})
         self.assertEqual(native_chat.text_output(completed), "approved\n\n" + expected)
 
-    async def test_conversar_and_named_process_are_ordinary_profiles(self):
-        self.session["chat_profile"] = "Conversar"
+    async def test_chat_and_named_process_are_ordinary_profiles(self):
+        self.session["chat_profile"] = "Chat"
         await native_chat.on_start()
         id = self.session["native_session_id"]
         self.assertEqual((await self.service.owned(self.owner, id))["application"], "conversational")
@@ -100,13 +99,38 @@ class NativePresentationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("draft", self.messages[-1]["content"])
         self.assertEqual({action.name for action in self.messages[-1]["actions"]},
                          {"native_refresh", "native_approve", "native_reject"})
-        self.assertIn("/reabrir ", self.messages[-1]["content"])
+        self.assertIn("/reopen ", self.messages[-1]["content"])
+
+    async def test_native_chat_text_is_english_and_reopen_keeps_legacy_command(self):
+        await native_chat.on_start()
+        self.assertEqual(self.messages[0]["content"], "**Chat**")
+        self.session["chat_profile"] = self.service.settings.workflow_title
+        await native_chat.on_start()
+        id = self.session["native_session_id"]
+        await native_chat.handle_message(SimpleNamespace(content="test", elements=[]))
+        self.assertIn(f"`/reopen {id}`", self.messages[-1]["content"])
+        for command in ("/reopen ", "/reabrir "):
+            with self.subTest(command=command):
+                self.session.pop("native_session_id")
+                await native_chat.handle_message(SimpleNamespace(content=f"{command}{id}", elements=[]))
+                self.assertEqual(self.session["native_session_id"], id)
+                self.assertIn("Process: **", self.messages[-1]["content"])
+
+    def test_native_user_text_has_no_portuguese_literals(self):
+        root = Path(native_chat.__file__).resolve().parents[1]
+        modules = ("api/native_chat.py", "config/native.py", "services/native.py", "services/native_presentation.py")
+        markers = ("ã", "õ", "ç", "Conversar", "Sessões", "Histórico", "Entre para", "Atualizar", "Processo:")
+        for module in modules:
+            source = (root / module).read_text(encoding="utf-8")
+            for marker in markers:
+                with self.subTest(module=module, marker=marker):
+                    self.assertNotIn(marker, source)
 
     async def test_message_timeout_is_not_reported_as_invalid_input(self):
         cases = (
-            (TimeoutError(), "Não foi possível concluir. Atualize antes de tentar novamente."),
-            (ValueError(), "Entrada inválida. Verifique o texto, tipo e tamanho dos anexos."),
-            (OSError(), "Entrada inválida. Verifique o texto, tipo e tamanho dos anexos."),
+            (TimeoutError(), "Could not complete the request. Refresh before trying again."),
+            (ValueError(), "Invalid input. Check the text and the attachment types and sizes."),
+            (OSError(), "Invalid input. Check the text and the attachment types and sizes."),
         )
         for error, expected in cases:
             with self.subTest(error=type(error).__name__):
@@ -119,7 +143,7 @@ class NativePresentationTests(unittest.IsolatedAsyncioTestCase):
         self.client.converse.return_value = {"messages": [{
             "role": "assistant", "contents": [{"type": "text", "text": json.dumps(fixture)}],
         }]}
-        self.session["chat_profile"] = "Conversar"
+        self.session["chat_profile"] = "Chat"
         await native_chat.on_start()
         await native_chat.handle_message(SimpleNamespace(content="compare", elements=[]))
         self.assertEqual(self.messages[-1]["content"], fixture["markdown"])
@@ -142,7 +166,7 @@ class NativePresentationTests(unittest.IsolatedAsyncioTestCase):
         self.client.converse.return_value = {"messages": [{
             "role": "assistant", "contents": [{"type": "text", "text": json.dumps(fixture)}],
         }]}
-        self.session["chat_profile"] = "Conversar"
+        self.session["chat_profile"] = "Chat"
         await native_chat.on_start()
         with patch.object(native_chat.cl, "CustomElement", side_effect=ValueError("private fixture failure")):
             await native_chat.handle_message(SimpleNamespace(content="compare", elements=[]))
@@ -150,7 +174,7 @@ class NativePresentationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.messages[-1]["elements"], [])
 
     async def test_history_citations_preserved_only_in_admitted_assistant_messages(self):
-        self.session["chat_profile"] = "Conversar"
+        self.session["chat_profile"] = "Chat"
         await native_chat.on_start()
         id = self.session["native_session_id"]
         good = {"type": "url_citation", "url": "https://source.example.invalid/authorized", "title": "Reviewed"}
@@ -160,18 +184,22 @@ class NativePresentationTests(unittest.IsolatedAsyncioTestCase):
             {"role": "user", "contents": [{"type": "text", "text": "Inert user", "annotations": [bad]}]},
             {"role": "tool", "messages": [{"role": "assistant", "contents": [{"type": "text", "annotations": [bad]}]}]},
         ]}]}
-        with patch.object(native_chat, "format_hosted_citation_sources", return_value="\nReviewed source") as formatter:
+        from gpt_rag_ui.services import citations
+        resolver = Mock(side_effect=lambda href, **binding: href)
+        with patch.object(citations, "resolve_reference_href", resolver):
             rendered = await native_chat.display_output(id, value)
-            self.assertIn("Authorized narration", rendered)
-            self.assertIn("Reviewed source", rendered)
-            self.assertEqual(formatter.call_args.args[0], [good])
-            self.assertEqual(formatter.call_args.kwargs["principal_id"], self.owner.owner)
+        self.assertIn("Authorized narration", rendered)
+        self.assertIn("### Sources\n1. [Reviewed](https://source.example.invalid/authorized)", rendered)
+        self.assertNotIn("Spoof", rendered)
+        self.assertNotIn("untrusted", rendered)
+        self.assertEqual([call.args[0] for call in resolver.call_args_list], [good["url"]])
+        self.assertEqual(resolver.call_args.kwargs["principal_id"], self.owner.owner)
 
     async def test_local_history_revocation_and_new_action_fail_before_native_access(self):
         from dataclasses import replace
         from gpt_rag_ui.services.native import NativeNotFound, NativeUnavailable
         self.service.settings = replace(self.service.settings, history=True)
-        self.session["chat_profile"] = "Conversar"
+        self.session["chat_profile"] = "Chat"
         await native_chat.on_start()
         id = self.session["native_session_id"]
         await self.service.converse(self.owner, id, "Authorized turn")
@@ -235,7 +263,7 @@ class NativePresentationTests(unittest.IsolatedAsyncioTestCase):
                     saved[:] = result["response"]["messages"]
                     return result["response"]
                 self.client.converse.side_effect = converse
-                self.session["chat_profile"] = "Conversar"
+                self.session["chat_profile"] = "Chat"
                 await native_chat.on_start()
                 await native_chat.handle_message(SimpleNamespace(content="Compare", elements=[]))
                 live = self.messages[-1]
@@ -291,7 +319,7 @@ class NativePresentationTests(unittest.IsolatedAsyncioTestCase):
         self.client.reply.assert_awaited_once_with(row["id"], "review-1", {"decision": "reject", "comment": ""})
         await native_chat.handle_action(action)
         self.assertEqual(self.client.reply.await_count, 1)
-        self.assertIn("indisponível", self.messages[-1]["content"])
+        self.assertIn("unavailable", self.messages[-1]["content"])
 
     async def test_workflow_reopen_checks_owner_before_changing_active_session(self):
         row = await self.service.create(self.owner, "workflow")
@@ -309,7 +337,7 @@ class NativePresentationTests(unittest.IsolatedAsyncioTestCase):
         self.auth.return_value["authorized"] = False
         await native_chat.handle_message(SimpleNamespace(content="hello", elements=[]))
         self.client.converse.assert_not_awaited()
-        self.assertIn("Entre", self.messages[-1]["content"])
+        self.assertIn("Sign in", self.messages[-1]["content"])
 
     async def test_noninteractive_service_failures_are_visible_without_a_signin_action(self):
         error = DelegationError("authentication_unavailable")
@@ -354,7 +382,7 @@ class NativePresentationTests(unittest.IsolatedAsyncioTestCase):
             "review_comment": "", "configuration_revision": "revision-1",
         }
         state = SimpleNamespace(
-            name="dafx-v2-agent-lz-research-review", runtime_status=OrchestrationStatus.COMPLETED,
+            name="dafx-agent-lz-research-review", runtime_status=OrchestrationStatus.COMPLETED,
             serialized_output=json.dumps([result]), serialized_custom_status="{}",
         )
         hub.get_orchestration_state.return_value = state
