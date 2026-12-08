@@ -18,6 +18,9 @@
 
 ### Fixed
 
+- **Native binding integration SDK expectation.** Check the Orchestrator worker
+  process against its Container Apps `durabletask==1.13.0` pin instead of the UI
+  client's independent `1.12.0` pin, preserving the managed-identity binding checks.
 - **Native chat reaches the Container Apps orchestrator.** The Durable client now
   addresses generation-1 entity and orchestrator names (`dafx-<agent>`), which the
   orchestrator's `isolated_v2` worker registers. Before this fix, the UI used
