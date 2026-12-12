@@ -8,7 +8,7 @@ azure-monitor-opentelemetry-exporter==1.0.0b55
 azure-storage-blob==12.31.1
 chainlit==2.12.0
 fastapi>=0.137.1
-httpx==0.28.1
+httpx==0.29.0
 itsdangerous==2.2.0
 msal==1.39.0
 opentelemetry-instrumentation-httpx==0.64b0
